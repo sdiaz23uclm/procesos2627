@@ -1,6 +1,5 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
@@ -10,6 +9,7 @@ import { ServicioCorreoBrevo } from './correo.js';
 import { ClienteOAuthGoogle } from './oauth.js';
 import { GestorSesiones, DURACION_SESION_MS } from './sesiones.js';
 import { LogicaPartidas } from './logicaPartidas.js';
+import { aplicarCabecerasSeguridad, servirArchivoEstatico } from './cabeceras.js';
 
 // Cargar variables de entorno del archivo .env
 dotenv.config();
@@ -154,6 +154,7 @@ async function verificarSesionValida(req) {
 }
 
 const server = http.createServer(async (req, res) => {
+  aplicarCabecerasSeguridad(res);
   try {
     await atenderPeticion(req, res);
   } catch (err) {
@@ -404,40 +405,7 @@ async function atenderPeticion(req, res) {
   }
 
   // --- ARCHIVOS ESTÁTICOS DEL CLIENTE ---
-  const dirCliente = path.join(__dirname, '../cliente');
-  const filePath = path.join(dirCliente, pathname === '/' ? 'index.html' : pathname);
-  if (!filePath.startsWith(dirCliente + path.sep)) {
-    res.writeHead(403, { 'Content-Type': 'text/html' });
-    res.end('<h1>403 Prohibido</h1>');
-    return;
-  }
-  const extname = String(path.extname(filePath)).toLowerCase();
-  const mimeTypes = {
-    '.html': 'text/html',
-    '.js': 'text/javascript',
-    '.css': 'text/css',
-    '.json': 'application/json',
-    '.svg': 'image/svg+xml',
-    '.png': 'image/png',
-    '.ico': 'image/x-icon'
-  };
-
-  const contentType = mimeTypes[extname] || 'application/octet-stream';
-
-  fs.readFile(filePath, (error, content) => {
-    if (error) {
-      if (error.code === 'ENOENT') {
-        res.writeHead(404, { 'Content-Type': 'text/html' });
-        res.end('<h1>404 No encontrado</h1>', 'utf-8');
-      } else {
-        res.writeHead(500);
-        res.end(`Error del servidor: ${error.code}`);
-      }
-    } else {
-      res.writeHead(200, { 'Content-Type': contentType });
-      res.end(content, 'utf-8');
-    }
-  });
+  servirArchivoEstatico(pathname, res, path.join(__dirname, '../cliente'));
 }
 
 server.listen(PORT,'0.0.0.0', () => {
