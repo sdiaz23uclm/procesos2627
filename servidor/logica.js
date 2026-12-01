@@ -4,6 +4,11 @@ import crypto from 'node:crypto';
 // Validez del enlace de confirmación de cuenta (RF-02)
 export const VALIDEZ_TOKEN_MS = 24 * 60 * 60 * 1000;
 
+// Límites de la contraseña: bcrypt solo tiene en cuenta los primeros 72 bytes,
+// así que una contraseña más larga se truncaría sin avisar
+export const MIN_CARACTERES_CONTRASENA = 6;
+export const MAX_BYTES_CONTRASENA = 72;
+
 // Error de negocio con un código estable que la capa API puede traducir a HTTP
 function errorNegocio(codigo, mensaje) {
   const err = new Error(mensaje);
@@ -35,6 +40,19 @@ export function normalizarEmail(email) {
   }
 
   return emailNormalizado;
+}
+
+// Se cuentan caracteres reales (no unidades UTF-16) para el mínimo y bytes UTF-8 para el máximo
+export function validarContrasena(password) {
+  if (typeof password !== 'string') {
+    throw errorNegocio('CONTRASENA_INVALIDA', 'La contraseña no es válida.');
+  }
+  if ([...password].length < MIN_CARACTERES_CONTRASENA) {
+    throw errorNegocio('CONTRASENA_INVALIDA', `La contraseña debe tener al menos ${MIN_CARACTERES_CONTRASENA} caracteres.`);
+  }
+  if (Buffer.byteLength(password, 'utf8') > MAX_BYTES_CONTRASENA) {
+    throw errorNegocio('CONTRASENA_INVALIDA', `La contraseña es demasiado larga (máximo ${MAX_BYTES_CONTRASENA} bytes; las tildes y los emojis ocupan más de uno).`);
+  }
 }
 
 // Rol según ADMIN_EMAIL (decisión D-05): se aplica igual en registro local y en OAuth
@@ -77,9 +95,7 @@ export class LogicaUsuarios {
 
   async registrarUsuario(email, password, rolParam = "usuario") {
     const emailNormalizado = normalizarEmail(email);
-    if (!password) {
-      throw new Error("Email y contraseña requeridos");
-    }
+    validarContrasena(password);
 
     const existente = await this.dao.obtenerPorEmail(emailNormalizado);
     if (existente) {

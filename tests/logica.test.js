@@ -1,6 +1,6 @@
 import assert from 'node:assert';
 import { test, beforeEach } from 'node:test';
-import { LogicaUsuarios, normalizarEmail, VALIDEZ_TOKEN_MS } from '../servidor/logica.js';
+import { LogicaUsuarios, normalizarEmail, validarContrasena, VALIDEZ_TOKEN_MS, MIN_CARACTERES_CONTRASENA, MAX_BYTES_CONTRASENA } from '../servidor/logica.js';
 
 // Creamos un DAO simulado en memoria para las pruebas unitarias (evita depender de MongoDB externo en los tests)
 class DAOMock {
@@ -288,7 +288,7 @@ async function crearConfirmado(email, password = 'Password123*', rol = 'usuario'
 }
 
 test('22. El listado del administrador no expone hashes e indica si cada usuario está activo', async () => {
-  const admin = await crearConfirmado('admin@test.com', 'x', 'admin');
+  const admin = await crearConfirmado('admin@test.com', 'Admin123*', 'admin');
   await logica.registrarUsuario('pend@test.com', '123456');
   const lista = await logica.listarUsuarios(admin);
   assert.deepStrictEqual(lista, [
@@ -298,7 +298,7 @@ test('22. El listado del administrador no expone hashes e indica si cada usuario
 });
 
 test('23. El administrador consulta si un usuario está activo', async () => {
-  const admin = await crearConfirmado('admin@test.com', 'x', 'admin');
+  const admin = await crearConfirmado('admin@test.com', 'Admin123*', 'admin');
   await crearConfirmado('ana@test.com');
   assert.deepStrictEqual(await logica.consultarActivo(admin, ' ANA@test.com '), { email: 'ana@test.com', activo: true });
   assert.deepStrictEqual(await logica.consultarActivo(admin, 'nadie@test.com'), { email: 'nadie@test.com', activo: false });
@@ -329,14 +329,14 @@ test('26. Error: un usuario normal no puede eliminar a otro', async () => {
 });
 
 test('27. El administrador puede eliminar a cualquier usuario', async () => {
-  await crearConfirmado('admin@test.com', 'x', 'admin');
+  await crearConfirmado('admin@test.com', 'Admin123*', 'admin');
   await crearConfirmado('victima@test.com');
   await logica.eliminarUsuario('admin@test.com', 'victima@test.com');
   assert.strictEqual(await daoMock.obtenerPorEmail('victima@test.com'), null);
 });
 
 test('28. Error al eliminar un usuario inexistente o ya eliminado', async () => {
-  await crearConfirmado('admin@test.com', 'x', 'admin');
+  await crearConfirmado('admin@test.com', 'Admin123*', 'admin');
   await assert.rejects(() => logica.eliminarUsuario('admin@test.com', 'fantasma@test.com'), { codigo: 'USUARIO_NO_ENCONTRADO' });
 });
 
@@ -388,4 +388,59 @@ test('32. Iniciar sesión no da rol admin a quien no coincide con ADMIN_EMAIL', 
   } finally {
     if (anterior === undefined) delete process.env.ADMIN_EMAIL; else process.env.ADMIN_EMAIL = anterior;
   }
+});
+
+test('33. Error al registrar con una contraseña demasiado corta: no se crea la cuenta ni se envía correo', async () => {
+  for (const password of ['', '1', '12345']) {
+    await assert.rejects(
+      () => logica.registrarUsuario('corta@test.com', password),
+      { codigo: 'CONTRASENA_INVALIDA', message: /al menos 6 caracteres/ }
+    );
+  }
+  assert.strictEqual(await daoMock.obtenerPorEmail('corta@test.com'), null);
+  assert.strictEqual(correo.enviados.length, 0);
+});
+
+test('34. Error al registrar con una contraseña que no es texto, sin exponer errores internos de bcrypt', async () => {
+  for (const password of [123456, { a: 1 }, ['123456'], null, undefined, true]) {
+    await assert.rejects(
+      () => logica.registrarUsuario('tipo@test.com', password),
+      err => err.codigo === 'CONTRASENA_INVALIDA' && !/Illegal arguments/.test(err.message)
+    );
+  }
+  assert.strictEqual(daoMock.usuarios.length, 0);
+});
+
+test('35. Error al registrar con una contraseña de más de 72 bytes (bcrypt ignoraría el resto)', async () => {
+  await assert.rejects(
+    () => logica.registrarUsuario('larga@test.com', 'a'.repeat(MAX_BYTES_CONTRASENA + 1)),
+    { codigo: 'CONTRASENA_INVALIDA', message: /demasiado larga/ }
+  );
+  // 40 caracteres con tilde ocupan 80 bytes en UTF-8: se rechaza aunque tenga menos de 72 caracteres
+  await assert.rejects(
+    () => logica.registrarUsuario('larga@test.com', 'ñ'.repeat(40)),
+    { codigo: 'CONTRASENA_INVALIDA' }
+  );
+  assert.strictEqual(daoMock.usuarios.length, 0);
+});
+
+test('36. Se aceptan las contraseñas justo en los límites y se puede iniciar sesión con ellas', async () => {
+  const minima = 'a'.repeat(MIN_CARACTERES_CONTRASENA);
+  const maxima = 'b'.repeat(MAX_BYTES_CONTRASENA);
+  await crearConfirmado('min@test.com', minima);
+  await crearConfirmado('max@test.com', maxima);
+  assert.strictEqual((await logica.loginUsuario('min@test.com', minima)).email, 'min@test.com');
+  assert.strictEqual((await logica.loginUsuario('max@test.com', maxima)).email, 'max@test.com');
+  // Con el límite de 72 bytes, cambiar el último carácter ya no da acceso
+  await assert.rejects(() => logica.loginUsuario('max@test.com', 'b'.repeat(MAX_BYTES_CONTRASENA - 1) + 'c'), /Credenciales inválidas/);
+});
+
+test('37. validarContrasena cuenta caracteres reales para el mínimo y bytes UTF-8 para el máximo', () => {
+  // 6 emojis son 6 caracteres (12 unidades UTF-16 y 24 bytes): es válida
+  assert.doesNotThrow(() => validarContrasena('😀'.repeat(6)));
+  // 3 emojis son 6 unidades UTF-16 pero solo 3 caracteres: es demasiado corta
+  assert.throws(() => validarContrasena('😀'.repeat(3)), { codigo: 'CONTRASENA_INVALIDA' });
+  // 18 emojis son 72 bytes (límite exacto) y 19 ya se pasan
+  assert.doesNotThrow(() => validarContrasena('😀'.repeat(18)));
+  assert.throws(() => validarContrasena('😀'.repeat(19)), { codigo: 'CONTRASENA_INVALIDA' });
 });
